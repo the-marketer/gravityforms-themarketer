@@ -33,7 +33,7 @@ if ( ! defined( 'SSL_MODE' ) ) {
 	define( 'SSL_MODE', true );
 }
 
-if ( ! defined( 'GF_THEMARKETER_VERSION', '1.0' ) ) {
+if ( ! defined( 'GF_THEMARKETER_VERSION' ) ) {
 	define( 'GF_THEMARKETER_VERSION', '1.0' );
 }
 
