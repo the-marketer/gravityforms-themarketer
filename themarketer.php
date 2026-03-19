@@ -3,7 +3,7 @@
  * Plugin Name:             Gravity Forms theMarketer Add-On
  * Plugin URI:                must complete
  * Description:             Integrates Gravity Forms with theMarketer, allowing form submissions to be automatically sent to your theMarketer account.
- * Version:                 1.0.0
+ * Version:                 1.1.0
  * Requires at least:       4.6
  * Requires PHP:            5.6
  * Author:                  themarketer.com
@@ -34,7 +34,7 @@ if ( ! defined( 'SSL_MODE' ) ) {
 }
 
 if ( ! defined( 'GF_THEMARKETER_VERSION' ) ) {
-	define( 'GF_THEMARKETER_VERSION', '1.0' );
+	define( 'GF_THEMARKETER_VERSION', '1.1' );
 }
 
 
