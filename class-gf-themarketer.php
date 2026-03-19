@@ -26,6 +26,21 @@ class GFtheMarketer extends GFFeedAddOn {
 	protected $api = null;
 
 	/**
+	 * @var bool|null
+	 */
+	private $api_init_result = null;
+
+	/**
+	 * @var string
+	 */
+	private $api_init_credentials = '';
+
+	/**
+	 * @var string
+	 */
+	private $last_api_error = '';
+
+	/**
 	 * Get an instance of this class.
 	 *
 	 * @return GFtheMarketer
@@ -62,9 +77,12 @@ class GFtheMarketer extends GFFeedAddOn {
 	public function init() {
 		parent::init();
 
-		$api_initialized = $this->initialize_api();
+		$settings        = $this->get_plugin_settings();
+		$has_credentials = is_array( $settings )
+		                   && ! empty( rgar( $settings, 'rest_key' ) )
+		                   && ! empty( rgar( $settings, 'customer_id' ) );
 
-		if ( $api_initialized ) {
+		if ( $has_credentials ) {
 			// Add new subscriber on any form submission
 			add_action( 'gform_after_submission', array( $this, 'process_feed' ), 10, 3 );
 
@@ -99,6 +117,13 @@ class GFtheMarketer extends GFFeedAddOn {
 	 * @return bool|void
 	 */
 	public function process_feed( $feed, $entry, $form ) {
+
+		if ( ! $this->initialize_api() ) {
+			$this->log_error( __METHOD__ . '(): Unable to process feed; API credentials are invalid or missing.' );
+
+			return;
+		}
+
 		$input_ids = array();
 
 		foreach ( $entry['fields'] as $field ) {
@@ -259,8 +284,8 @@ class GFtheMarketer extends GFFeedAddOn {
 	 * @return void
 	 */
 	public function validate_field_setting( $field, $field_setting ) {
-		if ( ! $this->initialize_api() ) {
-			$this->set_field_error( $field, rgar( $field, 'error_message' ) );
+		if ( rgblank( $field_setting ) ) {
+			$this->set_field_error( $field, esc_html__( 'This field is required.', 'themarketer' ) );
 		}
 	}
 
@@ -274,7 +299,12 @@ class GFtheMarketer extends GFFeedAddOn {
 		$description .= esc_html__( 'Use Gravity Forms to collect customer information and automatically add it to your theMarketer account.', 'themarketer' );
 		$description .= '</p>';
 
-		if ( ! $this->initialize_api() ) {
+		$settings        = $this->get_plugin_settings();
+		$has_credentials = is_array( $settings )
+		                   && ! empty( rgar( $settings, 'rest_key' ) )
+		                   && ! empty( rgar( $settings, 'customer_id' ) );
+
+		if ( ! $has_credentials ) {
 
 			$description .= '<p>';
 			$description .= esc_html__( 'Gravity Forms theMarketer Add-On requires your REST Key and Customer ID, which can be found in the Technical Integration tab on the account settings page.', 'themarketer' );
@@ -287,6 +317,21 @@ class GFtheMarketer extends GFFeedAddOn {
 				'</a>'
 			);
 			$description .= '</p>';
+		} else {
+			$verified = $this->initialize_api();
+
+			if ( ! $verified ) {
+				$error_detail = ! empty( $this->last_api_error )
+					? $this->last_api_error
+					: esc_html__( 'Please check your REST Key and Customer ID.', 'themarketer' );
+
+				$description .= '<div class="notice notice-error inline" style="margin: 10px 0; padding: 10px 12px;">';
+				$description .= '<p><strong>' . esc_html__( 'Credential verification failed.', 'themarketer' ) . '</strong> ';
+				$description .= esc_html( $error_detail );
+				$description .= '</p>';
+				$description .= '<p>' . esc_html__( 'Your settings have been saved, but the credentials could not be verified with theMarketer API. Form submissions will not be sent until this is resolved.', 'themarketer' ) . '</p>';
+				$description .= '</div>';
+			}
 		}
 
 		return $description;
@@ -296,7 +341,7 @@ class GFtheMarketer extends GFFeedAddOn {
 	/*
 	 * Checks validity of theMarketer API credentials and initializes API if valid.
 	 *
-	 * @return bool|null
+	 * @return bool
 	 */
 	public function initialize_api() {
 
@@ -307,23 +352,72 @@ class GFtheMarketer extends GFFeedAddOn {
 		/* Get the plugin settings */
 		$settings = $this->get_saved_plugin_settings();
 
-		/* If any of the account information fields are empty, return null. */
+		$rest_key        = isset( $settings['rest_key'] ) ? $settings['rest_key'] : '';
+		$customer_id     = isset( $settings['customer_id'] ) ? $settings['customer_id'] : '';
+		$credentials_key = $rest_key . '|' . $customer_id;
+
+		if ( $this->api_init_result !== null && $this->api_init_credentials === $credentials_key ) {
+			return $this->api_init_result;
+		}
+
 		if ( rgempty( 'rest_key', $settings ) || rgempty( 'customer_id', $settings ) ) {
+			$this->api_init_result      = false;
+			$this->api_init_credentials = $credentials_key;
+
 			return false;
 		}
 
 		/* Load theMarketer API library. */
 		require_once 'includes/class-gf-themarketer-api.php';
 
+		$credentials_hash = md5( $credentials_key );
+		$transient        = get_transient( 'gf_mktr_verified' );
+
+		if ( is_array( $transient ) && isset( $transient['hash'] ) && $transient['hash'] === $credentials_hash ) {
+			$this->api_init_credentials = $credentials_key;
+
+			if ( ! empty( $transient['valid'] ) ) {
+				$this->api             = new GF_theMarketer_API( $settings['rest_key'], $settings['customer_id'] );
+				$this->api_init_result = true;
+
+				return true;
+			}
+
+			$this->api_init_result = false;
+
+			return false;
+		}
+
 		$this->log_debug( __METHOD__ . "(): Validating API info for {$settings['rest_key']} / {$settings['customer_id']}." );
 
 		$theMarketerAPI = new GF_theMarketer_API( $settings['rest_key'], $settings['customer_id'] );
 
-		if ( $theMarketerAPI->verify_credentials() ) {
-			$this->api = $theMarketerAPI;
+		$is_valid = false;
+		try {
+			$is_valid = (bool) $theMarketerAPI->verify_credentials();
+		} catch ( Exception $e ) {
+			$this->log_error( __METHOD__ . '(): Unable to verify credentials; ' . $e->getMessage() );
+		}
+
+		if ( ! $is_valid && ! empty( $theMarketerAPI->last_error ) ) {
+			$this->last_api_error = $theMarketerAPI->last_error;
+		}
+
+		set_transient( 'gf_mktr_verified', array(
+			'hash'  => $credentials_hash,
+			'valid' => $is_valid,
+		), $is_valid ? 6 * HOUR_IN_SECONDS : 5 * MINUTE_IN_SECONDS );
+
+		$this->api_init_credentials = $credentials_key;
+
+		if ( $is_valid ) {
+			$this->api             = $theMarketerAPI;
+			$this->api_init_result = true;
 
 			return true;
 		}
+
+		$this->api_init_result = false;
 
 		return false;
 	}
@@ -341,8 +435,11 @@ class GFtheMarketer extends GFFeedAddOn {
 		GFCache::delete( 'themarketer_plugin_settings' );
 		delete_option( 'gravityformsaddon_gravityformsthemarketer_settings' );
 		delete_option( 'gravityformsaddon_gravityformsthemarketer_version' );
+		delete_transient( 'gf_mktr_verified' );
 
-		$this->api->uninstall();
+		if ( $this->api instanceof GF_theMarketer_API ) {
+			$this->api->uninstall();
+		}
 
 	}
 
@@ -371,8 +468,8 @@ class GFtheMarketer extends GFFeedAddOn {
 			return $settings;
 		}
 
-		$settings['customer_id']           = sanitize_title( $customer_id );
-		$settings['rest_key']              = sanitize_title( $rest_key );
+		$settings['customer_id']           = sanitize_text_field( $customer_id );
+		$settings['rest_key']              = sanitize_text_field( $rest_key );
 		$settings['validated_credentials'] = false;
 
 		return $settings;
@@ -388,8 +485,10 @@ class GFtheMarketer extends GFFeedAddOn {
 		$settings_label = sprintf( esc_html__( '%s Settings', 'gravityforms' ), $this->get_short_title() );
 		$settings_link  = sprintf( '<a href="%s">%s</a>', esc_url( $this->get_plugin_settings_url() ), $settings_label );
 
-		if ( ! $this->initialize_api() ) {
+		$settings = $this->get_plugin_settings();
+		$has_credentials = is_array( $settings ) && ! empty( rgar( $settings, 'rest_key' ) ) && ! empty( rgar( $settings, 'customer_id' ) );
 
+		if ( !$has_credentials ) {
 			return sprintf( esc_html__( 'To get started, please configure your %s.', 'gravityforms' ), $settings_link );
 		}
 

@@ -11,6 +11,12 @@ class GF_theMarketer_API {
 	protected $rest_key;
 	protected $customer_id;
 
+	/**
+	 *
+	 * @var string
+	 */
+	public $last_error = '';
+
 
 	/**
 	 * Constructs the API object
@@ -21,8 +27,8 @@ class GF_theMarketer_API {
 	 * @return void
 	 */
 	public function __construct( $rest_key, $customer_id ) {
-		$this->rest_key    = strtoupper( (string) $rest_key );
-		$this->customer_id = strtoupper( (string) $customer_id );
+		$this->rest_key    = (string) $rest_key;
+		$this->customer_id = (string) $customer_id;
 	}
 
 	/**
@@ -31,9 +37,16 @@ class GF_theMarketer_API {
 	 * @return bool
 	 */
 	public function verify_credentials() {
-		$response = $this->process_request( 'gravityforms/verify' );
+		try {
+			$response = $this->process_request( 'gravityforms/verify' );
 
-		return boolval( $response );
+			return boolval( $response );
+		} catch ( Exception $e ) {
+			$this->last_error = $e->getMessage();
+			error_log( 'theMarketer: verify_credentials failed - ' . $e->getMessage() );
+
+			return false;
+		}
 	}
 
 	/**
@@ -42,7 +55,11 @@ class GF_theMarketer_API {
 	 * @return void
 	 */
 	public function uninstall() {
-		$this->process_request( 'gravityforms/uninstall' );
+		try {
+            $this->process_request( 'gravityforms/uninstall' );
+		} catch ( Exception $e ) {
+			error_log( 'theMarketer: uninstall failed - ' . $e->getMessage() );
+		}
 	}
 
 	/**
@@ -50,12 +67,18 @@ class GF_theMarketer_API {
 	 *
 	 * @param array $data Data to send, it must contain Subscriber Email, optional: Phone, Firstname, Lastname
 	 *
-	 * @return array|void
+	 * @return array|null
 	 */
 	public function add_new_subscriber( $data ) {
 
 		if ( array_key_exists( 'email', $data ) ) {
-			return $this->process_request( 'add_subscriber', $data );
+			try {
+				return $this->process_request( 'add_subscriber', $data );
+			} catch ( Exception $e ) {
+				error_log( 'theMarketer: add_new_subscriber failed - ' . $e->getMessage() );
+
+				return null;
+			}
 		} else {
 			error_log( "Couldn't add subscriber, the email is NULL" );
 		}
@@ -122,7 +145,9 @@ class GF_theMarketer_API {
 		$response_code = wp_remote_retrieve_response_code( $response );
 
 		if ( ! in_array( $response_code, array( 200, 204 ) ) ) {
-			throw new Exception( 'Error while retrieving response.' );
+			$error_body = is_array( $response['body'] ) ? json_encode( $response['body'] ) : $response['body'];
+			error_log( sprintf( 'theMarketer API error: HTTP %d | path: %s | response: %s', $response_code, $path, $error_body ) );
+			throw new Exception( sprintf( 'API request to "%s" failed with HTTP %d: %s', $path, $response_code, $error_body ) );
 		};
 
 		if ( ! empty( $return_key ) && isset( $response['body'][ $return_key ] ) ) {
