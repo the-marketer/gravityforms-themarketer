@@ -84,7 +84,7 @@ class GFtheMarketer extends GFFeedAddOn {
 
 		if ( $has_credentials ) {
 			// Add new subscriber on any form submission
-			add_action( 'gform_after_submission', array( $this, 'process_feed' ), 10, 3 );
+			add_action( 'gform_after_submission', array( $this, 'process_submission' ), 10, 2 );
 
 			// Deactivate on platform if plugin deactivated
 			add_action( 'deactivate_gravityformsthemarketer/themarketer.php', array(
@@ -108,77 +108,168 @@ class GFtheMarketer extends GFFeedAddOn {
 	// # FEED PROCESSING -----------------------------------------------------------------------------------------------
 
 	/**
-	 * Process the feed e.g. subscribe the user to a list.
-	 *
+	 * @var array
+	 */
+	private static $first_name_labels = array( 'prenume', 'first name', 'firstname', 'first', 'given name' );
+
+	/**
+	 * @var array
+	 */
+	private static $last_name_labels = array( 'nume de familie', 'last name', 'lastname', 'last', 'surname', 'family name' );
+
+	/**
+	 * @var array
+	 */
+	private static $last_name_labels_next_to_first_name = array( 'nume' );
+
+	/**
 	 * @param array $feed The feed object to be processed.
 	 * @param array $entry The entry object currently being processed.
 	 * @param array $form The form object currently being processed.
 	 *
-	 * @return bool|void
+	 * @return array
 	 */
 	public function process_feed( $feed, $entry, $form ) {
+		return $entry;
+	}
 
-		if ( ! $this->initialize_api() ) {
-			$this->log_error( __METHOD__ . '(): Unable to process feed; API credentials are invalid or missing.' );
+	/**
+	 * @param array $entry The entry that was just created.
+	 * @param array $form The form that was submitted.
+	 *
+	 * @return void
+	 */
+	public function process_submission( $entry, $form ) {
+
+		if ( ! is_array( $entry ) || ! is_array( $form ) || empty( $form['fields'] ) ) {
+			return;
+		}
+
+		if ( rgar( $entry, 'status' ) === 'spam' ) {
+			return;
+		}
+
+		$subscriber = $this->get_subscriber_data( $entry, $form );
+
+		if ( empty( $subscriber['email'] ) ) {
+			$this->log_debug( __METHOD__ . '(): No email found in form #' . rgar( $form, 'id' ) . '; nothing sent.' );
 
 			return;
 		}
 
-		$input_ids = array();
+		if ( ! $this->initialize_api() ) {
+			$this->log_error( __METHOD__ . '(): Unable to send subscriber; API credentials are invalid or missing.' );
 
-		foreach ( $entry['fields'] as $field ) {
-			$fieldType   = strtolower( $field['type'] );
-			$fieldInputs = $field['inputs'];
+			return;
+		}
 
-			if ( $fieldType === 'name' ) {
-				foreach ( $fieldInputs as $input ) {
-					if ( strtolower( trim( $input['label'] ) ) === 'first' ) {
-						$input_ids['firstName'] = floatval( $input['id'] );
-					}
-					if ( strtolower( trim( $input['label'] ) ) === 'last' ) {
-						$input_ids['lastName'] = floatval( $input['id'] );
-					}
-				};
-			};
+		$subscriber['add_tags'] = 'GravityForms';
 
-			if ( $fieldType === 'email' ) {
-				foreach ( $fieldInputs as $input ) {
-					$input_ids['email'] = intval( $input['id'] );
+		$this->api->add_new_subscriber( $subscriber );
+	}
 
+	/**
+	 * @param array $entry The entry that was just created.
+	 * @param array $form The form that was submitted.
+	 *
+	 * @return array
+	 */
+	private function get_subscriber_data( $entry, $form ) {
+		$data = array();
+
+		foreach ( $form['fields'] as $field ) {
+			$type = strtolower( (string) rgar( $field, 'type' ) );
+			$id   = (string) rgar( $field, 'id' );
+
+			if ( $id === '' ) {
+				continue;
+			}
+
+			if ( $type === 'email' && empty( $data['email'] ) ) {
+				$data['email'] = trim( (string) rgar( $entry, $id ) );
+			}
+
+			if ( $type === 'phone' && empty( $data['phone'] ) ) {
+				$data['phone'] = trim( (string) rgar( $entry, $id ) );
+			}
+
+			if ( $type === 'name' ) {
+				if ( empty( $data['firstname'] ) ) {
+					$data['firstname'] = trim( (string) rgar( $entry, $id . '.3' ) );
 				}
-			};
-
-			if ( $fieldType === 'phone' ) {
-				$input_ids['phone'] = $field['id'];
-			};
-		}
-
-		$input_values = array();
-
-		foreach ( $feed as $key => $value ) {
-			if ( array_key_exists( 'email', $input_ids ) && $key == $input_ids['email'] ) {
-				$input_values['email'] = $value;
-			}
-
-			if ( array_key_exists( 'firstName', $input_ids ) && $key == $input_ids['firstName'] ) {
-				$input_values['firstname'] = $value;
-			}
-
-			if ( array_key_exists( 'lastName', $input_ids ) && $key == $input_ids['lastName'] ) {
-				$input_values['lastname'] = $value;
-			}
-
-			if ( array_key_exists( 'phone', $input_ids ) && $key == $input_ids['phone'] ) {
-				$input_values['phone'] = $value;
+				if ( empty( $data['lastname'] ) ) {
+					$data['lastname'] = trim( (string) rgar( $entry, $id . '.6' ) );
+				}
 			}
 		}
 
-		$input_values['add_tags'] = 'GravityForms';
+		$text_names = $this->get_names_from_text_fields( $entry, $form );
 
-		if ( count( $input_values ) ) {
-			$this->api->add_new_subscriber( $input_values );
+		if ( empty( $data['firstname'] ) && empty( $data['lastname'] ) ) {
+			$data = array_merge( $data, $text_names );
 		}
 
+		return array_filter( $data, 'strlen' );
+	}
+
+	/**
+	 * @param array $entry The entry that was just created.
+	 * @param array $form The form that was submitted.
+	 *
+	 * @return array
+	 */
+	private function get_names_from_text_fields( $entry, $form ) {
+		$first_name              = '';
+		$last_name               = '';
+		$last_name_next_to_first = '';
+
+		foreach ( $form['fields'] as $field ) {
+			if ( strtolower( (string) rgar( $field, 'type' ) ) !== 'text' ) {
+				continue;
+			}
+
+			$value = trim( (string) rgar( $entry, (string) rgar( $field, 'id' ) ) );
+
+			if ( $value === '' ) {
+				continue;
+			}
+
+			if ( $first_name === '' && $this->field_has_label( $field, self::$first_name_labels ) ) {
+				$first_name = $value;
+			} elseif ( $last_name === '' && $this->field_has_label( $field, self::$last_name_labels ) ) {
+				$last_name = $value;
+			} elseif ( $last_name_next_to_first === '' && $this->field_has_label( $field, self::$last_name_labels_next_to_first_name ) ) {
+				$last_name_next_to_first = $value;
+			}
+		}
+
+		if ( $last_name === '' && $first_name !== '' ) {
+			$last_name = $last_name_next_to_first;
+		}
+
+		return array(
+			'firstname' => $first_name,
+			'lastname'  => $last_name,
+		);
+	}
+
+	/**
+	 * @param array|GF_Field $field The form field.
+	 * @param array $labels Lowercase labels to match.
+	 *
+	 * @return bool
+	 */
+	private function field_has_label( $field, $labels ) {
+		foreach ( array( 'label', 'adminLabel' ) as $key ) {
+			$label = trim( (string) rgar( $field, $key ), " \t\n\r\0\x0B:*" );
+			$label = function_exists( 'mb_strtolower' ) ? mb_strtolower( $label, 'UTF-8' ) : strtolower( $label );
+
+			if ( $label !== '' && in_array( $label, $labels, true ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	// # SCRIPTS & STYLES -----------------------------------------------------------------------------------------------
