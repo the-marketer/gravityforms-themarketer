@@ -123,6 +123,11 @@ class GFtheMarketer extends GFFeedAddOn {
 	private static $last_name_labels_next_to_first_name = array( 'nume' );
 
 	/**
+	 * @var array
+	 */
+	private static $county_label_parts = array( 'județ', 'judeţ', 'judet', 'county' );
+
+	/**
 	 * @param array $feed The feed object to be processed.
 	 * @param array $entry The entry object currently being processed.
 	 * @param array $form The form object currently being processed.
@@ -193,6 +198,11 @@ class GFtheMarketer extends GFFeedAddOn {
 				$data['phone'] = trim( (string) rgar( $entry, $id ) );
 			}
 
+			if ( ( $type === 'select' || $type === 'text' ) && empty( $data['county'] )
+			     && $this->field_label_contains( $field, self::$county_label_parts ) ) {
+				$data['county'] = trim( (string) rgar( $entry, $id ) );
+			}
+
 			if ( $type === 'name' ) {
 				if ( empty( $data['firstname'] ) ) {
 					$data['firstname'] = trim( (string) rgar( $entry, $id . '.3' ) );
@@ -260,16 +270,51 @@ class GFtheMarketer extends GFFeedAddOn {
 	 * @return bool
 	 */
 	private function field_has_label( $field, $labels ) {
-		foreach ( array( 'label', 'adminLabel' ) as $key ) {
-			$label = trim( (string) rgar( $field, $key ), " \t\n\r\0\x0B:*" );
-			$label = function_exists( 'mb_strtolower' ) ? mb_strtolower( $label, 'UTF-8' ) : strtolower( $label );
-
-			if ( $label !== '' && in_array( $label, $labels, true ) ) {
+		foreach ( $this->get_field_labels( $field ) as $label ) {
+			if ( in_array( $label, $labels, true ) ) {
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * @param array|GF_Field $field The form field.
+	 * @param array $parts Lowercase label fragments to look for.
+	 *
+	 * @return bool
+	 */
+	private function field_label_contains( $field, $parts ) {
+		foreach ( $this->get_field_labels( $field ) as $label ) {
+			foreach ( $parts as $part ) {
+				if ( strpos( $label, $part ) !== false ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * @param array|GF_Field $field The form field.
+	 *
+	 * @return array
+	 */
+	private function get_field_labels( $field ) {
+		$labels = array();
+
+		foreach ( array( 'label', 'adminLabel' ) as $key ) {
+			$label = trim( (string) rgar( $field, $key ), " \t\n\r\0\x0B:*" );
+			$label = function_exists( 'mb_strtolower' ) ? mb_strtolower( $label, 'UTF-8' ) : strtolower( $label );
+
+			if ( $label !== '' ) {
+				$labels[] = $label;
+			}
+		}
+
+		return $labels;
 	}
 
 	// # SCRIPTS & STYLES -----------------------------------------------------------------------------------------------
